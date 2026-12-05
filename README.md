@@ -1,114 +1,96 @@
 # Commit DAG Complexity and Software Quality
 
-This project supports PhD research into the relationship between **commit directed acyclic graph (DAG) complexity** and **software quality**. It mines software repositories, reconstructs their commit histories as graphs, measures graph structure over time, derives defect-related indicators, and prepares data for empirical analysis.
+This project investigates whether the structure of a software project's commit history is related to software quality.
 
-## Research and processing pipeline
+The workflow is:
 
-### 1. Mine repository data
+1. Collect repository data from GitHub.
+2. Build a graph of the repository's commit history.
+3. Measure the structure of that graph.
+4. Repeat the measurements for historical quarterly snapshots.
+5. Use SZZ to identify commits that may have introduced bugs.
+6. Compare graph measurements with defect-related data over time.
 
-GitHub repository data is collected and persisted in PostgreSQL using the Java/Spring Boot entity model. The model covers:
+## What the application does
 
-- Projects and captured project graphs
-- Commits and commit-parent relationships
-- Issues and issue labels
-- Pull requests and issue/PR/commit links
-- Releases
-- Commit comments and CI/CD metadata
+### 1. Collect repository data
 
-Graph captures retain provenance, including the default branch, captured head SHA, and analysis timestamp. Author and committer timestamps are stored separately.
+The Spring Boot application collects GitHub data and stores it in PostgreSQL. The database model includes projects, commits, commit relationships, issues and labels, pull requests, releases, comments, and CI/CD information.
 
-### 2. Construct the commit DAG
+For each graph capture, we store the repository's default branch, the captured head commit, and the capture time.
 
-For each repository, commits are represented as nodes and parent-to-child relationships as directed edges. The resulting graph is a DAG representing the repository's commit history. The original captured graph is retained as the source graph.
+### 2. Build the commit graph
 
-### 3. Measure DAG structure and complexity
+Each commit is a node. Each connection from a parent commit to its child is an edge.
 
-The project extracts structural metrics, including:
+Together, these nodes and edges form a directed acyclic graph (DAG) of the repository's development history.
 
-- Graph size: commits and edges
-- Roots and leaves
-- Parent and child counts
-- Branch points and merge commits
-- Branch-point and merge rates
-- Edges per commit
-- Graph depth and depth distribution
+### 3. Measure the graph
 
-Additional temporal and integration measures include direct-child time spread at branch points, second-parent timestamp lag, and pull-request cycle time. These measures describe different aspects of graph structure and development activity; they should not all be interpreted as interchangeable measures of complexity.
+We calculate measurements that describe the size and shape of the commit graph, including:
 
-### 4. Reconstruct historical quarterly DAG snapshots
+- Number of commits and connections
+- Number of starting and ending commits
+- Number of branches and merges
+- Number of parents and children per commit
+- Graph depth: the longest chain of commits
 
-To study graph evolution, the source DAG is reconstructed at quarterly UTC cutoffs. A snapshot contains only commits before its exclusive cutoff and only edges whose endpoints are both present in that snapshot.
+We also measure timing around development and integration:
 
-Structural metrics are calculated from each snapshot rather than copied from the full captured graph. In particular, graph depth is recomputed within every snapshot to avoid using information from commits that occurred after the historical observation.
+- **Time between parallel commits:** how far apart in time the direct child commits of the same commit were made.
+- **Time to merge:** the time between a merge commit and the commit brought into the main history.
+- **Pull request duration:** the time from opening a pull request to merging it.
 
-### 5. Derive defect-related quality indicators with SZZ
+These measurements help describe how work is split across branches and brought back together.
 
-The application implements line-level SZZ using JGit:
+### 4. Build quarterly snapshots
 
-1. Select issues carrying a `BUG` label.
-2. Follow links to merged pull requests and their fixing commits.
-3. For eligible single-parent fixing commits, identify deleted or replaced lines.
-4. Use Git blame to trace those lines to candidate bug-introducing commits.
-5. Apply the issue-report timestamp filter and persist the candidate attributions.
+We reconstruct the commit graph at quarterly points in time. Each snapshot contains only commits that existed before that quarter's cutoff.
 
-The resulting records are **candidate bug-introducing commits**, not verified defects or ground truth. SZZ is used as an instrument for deriving defect-related quality indicators; it is not the central research topic.
+We calculate the graph measurements again for every snapshot. This is important: using measurements from the complete graph could include commits that had not happened yet at the historical point being studied.
 
-### 6. Build the repository-quarter analysis dataset
+### 5. Identify possible bug-introducing commits
 
-Quarterly DAG features are combined with SZZ-derived outcomes at repository-quarter level. The analysis uses the timestamp of the candidate bug-introducing commit to assign SZZ records to a quarter.
+We use a line-level SZZ implementation based on JGit.
 
-DAG predictors are lagged by one quarter when examining subsequent quality outcomes. This provides temporal ordering and helps avoid using future graph information to explain earlier outcomes.
+It starts with issues labelled as bugs, follows their links to merged pull requests and fixing commits, and uses Git blame to trace changed lines back to earlier commits.
 
-### 7. Perform empirical analysis
+The result is a list of **candidate bug-introducing commits**. These are possible sources of bugs, not confirmed defects. SZZ provides defect-related indicators for the research; it is not the main research topic.
 
-The analysis examines the relationship between DAG complexity and defect-related quality indicators using:
+### 6. Prepare the data for analysis
 
-- Descriptive statistics and distributions
-- Correlation analysis
-- Count regression (Poisson and negative binomial)
-- Repository fixed effects and time controls
-- Alternative metrics and robustness checks
+We combine quarterly graph measurements with SZZ results by repository and quarter. This lets us examine whether graph structure in one quarter is associated with bug-related outcomes in a later quarter.
 
-The purpose is to investigate whether and how structural characteristics of commit history are associated with software quality over project evolution. The observational design does not, by itself, establish causality.
+## Current dataset
 
-## Current research status
-
-The current exported dataset contains four repository graphs:
+The current dataset contains four repositories:
 
 - `mockito/mockito`
 - `psf/requests`
 - `scikit-learn/scikit-learn`
 - `microsoft/TypeScript`
 
-Quarterly DAG snapshots and advanced features have been generated and validated for all four repositories: **255 snapshots in total**.
+We generated and validated **255 quarterly graph snapshots** across these repositories.
 
-The current SZZ export contains **4,446 records** and **2,392 distinct candidate bug-introducing commits** across three repositories:
+The current SZZ export contains **4,446 candidate records**, representing **2,392 distinct candidate bug-introducing commits** across three repositories:
 
-| Repository | SZZ records |
+| Repository | Candidate records |
 |---|---:|
 | Mockito | 149 |
 | Requests | 24 |
 | scikit-learn | 4,273 |
-| TypeScript | Not included in the current SZZ results |
+| TypeScript | No SZZ records in the current export |
 
-TypeScript is present in the graph dataset, but its SZZ processing was not confirmed complete. It is therefore excluded from the current SZZ-based analysis rather than treated as having zero defects.
+TypeScript is included in the graph dataset, but its SZZ result is still being investigated. The absence of SZZ records must not be interpreted as evidence that the project had no bugs.
 
-The initial repository-quarter panel contains **206 observations** across Mockito, Requests, and scikit-learn. The exploratory analysis includes **203 observations with previous-quarter DAG predictors**.
+## Technology
 
-## Remaining research work
+- Java and Spring Boot
+- JGit for Git history and line-level blame
+- PostgreSQL for storing repository data and analysis results
+- SQL scripts for quarterly snapshots, feature extraction, validation, and export
 
-- Extend the repository sample and confirm complete quality-indicator coverage.
-- Validate and select a focused set of DAG complexity measures.
-- Assess complementary quality indicators and SZZ sensitivity.
-- Account for repository size, development activity, project age, and other potential confounders.
-- Perform robustness and sensitivity analyses across metrics, time lags, and model specifications.
-- Interpret the results and evaluate their generalizability.
-
-## Repository implementation
-
-The implementation uses Java, Spring Boot, JGit, and PostgreSQL. SQL scripts under `sql/run` build quarterly snapshots and extract graph features; validation and export scripts are under `sql/get`, `sql/export`, and `scripts`.
-
-Further technical details:
+## Further documentation
 
 - [Data provenance](docs/DATA_PROVENANCE.md)
 - [Graph provenance](docs/GRAPH_PROVENANCE.md)
