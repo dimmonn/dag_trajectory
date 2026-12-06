@@ -4,12 +4,13 @@ This project studies the relationship between the structure of a software projec
 
 ## Workflow
 
-1. **Collect repository data** - retrieve commits, parent relationships, issues, labels, pull requests, releases, comments, and CI/CD data from GitHub.
-2. **Build commit graphs** - represent commits as nodes and parent-child relationships as directed edges.
-3. **Measure graph complexity** - calculate graph size, roots, leaves, branching, merges, parent/child counts, and graph depth. Also measure the time between parallel commits, time to merge, and pull request duration.
-4. **Track graph complexity over time** - create quarterly snapshots containing only commits available at each quarter's cutoff, then calculate the metrics for each snapshot.
-5. **Identify potential bug-introducing commits** - use SZZ to trace bug fixes back to earlier commits that may have introduced the bugs.
-6. **Study the relationship** - compare graph complexity in one quarter with bug-related indicators in subsequent quarters.
+1. **Collect repository data** - retrieve commits, commit relationships, issues, labels, pull requests, releases, comments, and CI/CD data from GitHub.
+2. **Build commit graphs** - represent each commit as a node and each parent-child relationship as an edge.
+3. **Measure graph complexity** - calculate the number of commits, graph connections, starting and ending commits, branches, merges, and the longest chain of commits.
+4. **Measure development and merge timing** - calculate how much time passes between the first and last child commits of a branching commit; the timestamp difference between a merge commit and the second commit it joins; and the time from opening a pull request to merging it.
+5. **Track graph changes over time** - create quarterly snapshots using only commits that existed by each quarter's cutoff, and calculate the graph measurements for each snapshot.
+6. **Identify potential bug-introducing commits** - use SZZ to trace bug fixes back to earlier commits that may have introduced the bugs.
+7. **Study the relationship** - compare graph measurements from one quarter with bug-related indicators in later quarters.
 
 ## Implementation
 
