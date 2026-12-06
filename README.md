@@ -2,7 +2,7 @@
 
 This repository contains the data pipeline for a PhD study of the relationship between **commit graph structure** and **software quality**.
 
-The study uses GitHub repositories as its empirical data source. It reconstructs each repository's commit history as a directed acyclic graph (DAG), measures graph structure at quarterly points in time, derives defect-related indicators with SZZ, and prepares the data for longitudinal statistical analysis.
+The study uses GitHub repositories as its empirical data source. It reconstructs each repository's commit history as a directed acyclic graph (DAG), measures graph structure at quarterly points in time, derives defect-related indicators with SZZ, and prepares the data for the statistical analysis.
 
 ## PhD workflow
 
