@@ -49,7 +49,7 @@ The quarterly feature set includes:
 Additional timing features are extracted separately:
 
 - **Child commit time spread:** the time between the earliest and latest direct child commits of a branching commit.
-- **Merge timestamp difference:** the difference between a merge commit's committer timestamp and the committer timestamp of its second parent. This is a timestamp comparison, not a measure of branch lifetime.
+- **Merge timestamp difference:** the difference between a merge commit's committer timestamp and the committer timestamp of its second parent.
 - **Pull request duration:** the time between a pull request's creation and merge.
 
 These timing features complement the structural metrics; they are not all direct measures of DAG complexity.
