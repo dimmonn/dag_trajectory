@@ -90,7 +90,7 @@ SZZ has known limitations: BUG labels are imperfect, a pull request can contain 
 
 Quarterly graph features and SZZ candidate records are aligned by repository and time. The resulting analysis unit is a **repository-quarter**.
 
-The intended longitudinal comparison uses graph measurements from an earlier quarter and defect-related outcomes in a subsequent quarter. This temporal ordering is used to reduce look-ahead bias: information from later commits must not enter an earlier graph observation.
+The intended comparison uses graph measurements from an earlier quarter and defect-related outcomes in a subsequent quarter. This temporal ordering is used to reduce look-ahead bias: information from later commits must not enter an earlier graph observation.
 
 The outcome definition, lag structure, exposure or repository-size controls, and treatment of repositories without SZZ coverage must be fixed and documented before confirmatory modelling.
 
