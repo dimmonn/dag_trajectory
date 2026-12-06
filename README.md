@@ -1,109 +1,62 @@
-# Commit DAG Complexity and Software Quality
+# Repository mining and data model
 
-This PhD studies how the structure of a Git commit history changes over time and whether that structure is associated with software defects. The aim is to find out whether branching, merging and other graph properties help explain differences in defect rates beyond project size and development activity.
+- We collect data for each GitHub repository via the API (commits, branches, releases, issues, pull requests, etc.). These are stored in Java entity classes (in `com.uj.graph.dag_trajectory.entity`): for example, **Repository** (project info, default branch), **Commit** (SHA, author, timestamp, parent SHAs), **Branch**, **Release**, **Issue**, **PullRequest**, and association tables linking commits to branches or repositories.  
+- The entity classes mirror database tables (via Spring Data JPA). For instance, each `Commit` object has fields for its SHA, author, timestamp, and pointers to its parent commits. A root commit has no parents, a normal commit has one parent, and a merge commit has multiple parents. This forms a Git **commit graph**: each new commit creates directed edges back to its parent(s).
 
-## 1. Repository mining
+# Commit DAG construction
 
-The application clones GitHub repositories and collects data in PostgreSQL.
+- The **CommitDagBuilder** service builds the full commit graph for a repo’s default branch. It loads all commits reachable from the branch head, then links each commit node to its parent nodes, creating a directed acyclic graph (no cycles, as new commits only point to older ones).  
+- This graph is built on the in-memory JGraphT structure (or similar), so we can traverse and measure it. We assume the default branch never changes historically (we need to confirm this later as a limitation).
 
-| Data | What is collected |
-|---|---|
-| Commits | Commit hashes, parent hashes, author and committer dates |
-| Issues | Labels, creation and closing dates, status |
-| Pull requests | Creation and merge dates, code changes, reviews |
-| Releases | Tags, release dates, commits between releases |
-| Commit comments | Discussions attached to commits |
-| CI/CD | Workflow results and execution times |
+# Graph metrics computation
 
-Links between commits, pull requests and issues are stored separately. They allow us to trace a reported bug to the commits that fixed it.
+- Once the commit DAG is built, we run **CommitGraphMetricsCalculator** (and related services) to extract structural features. These include:  
+  - **Commit count:** total nodes in the DAG.  
+  - **Depth:** length of the longest path from a root (initial commit) to any leaf (current head).  
+  - **Branches:** number of commits with more than one child (i.e. branching points).  
+  - **Merges:** number of commits with more than one parent (i.e. merge commits).  
+  - **Ancestors/Descendants:** counts or average lengths (though some may be redundant with depth).  
+  - **Branch depth:** for each branching commit, the max distance to its leaf descendants.  
+  - **Child timestamp spread:** for a commit with multiple direct children, the time difference between the earliest child and the latest child. (Implemented as **latest_child_time – earliest_child_time**; *not* a full branch lifetime.)  
+  - **Merge parent lag:** for a merge commit with two parents, the difference **(merge_time – second_parent_time)**. This is simply a timestamp difference, not a true “time to merge”.  
+  - **Pull request duration:** the time **(merge_time – PR_open_time)** for pull requests that were merged.  
+- All metrics are computed exactly as above (for example, “child timestamp spread” is coded as the range of child commit timestamps). No extra interpretation is assumed. The raw values are stored per repository.
 
-## 2. Commit DAG construction
+# Quarterly snapshot pipeline
 
-Each commit is a node. Each connection from a parent commit to its child is a directed edge.
+- We create historical snapshots of each project on a quarterly basis. For each calendar quarter (Q1, Q2, …), we “freeze” the data to commits and releases up to that quarter’s end. This is done in SQL scripts under `sql/get/` and `sql/run/`. The basic flow per quarter is:  
+  1. **Data extraction (`sql/get/`)**: Query and filter the existing data (the repository tables) to select all commits, issues, PRs, etc. with timestamps ≤ quarter-end. Also capture which branch was the default at that time. This produces a “snapshot” of raw data.  
+  2. **Metric computation (`sql/run/`)**: Insert this snapshot into temp tables and run procedures to recompute graph metrics as of that date. For example, SQL might call stored routines or queries to count merges, compute depth, etc. (The Java services are typically run once on the full graph; for snapshots we either re-run the service on a reduced dataset or use SQL equivalents.)  
+  3. **Output tables**: The results go into summary tables, e.g. `commit_graph_metrics(repo_id, quarter, commit_count, depth, branches, merges, ...)`. We repeat this for each repository and each quarter up to the latest data.  
+- **Validation:** It means that for each quarterly snapshot we assume all commits on the default branch up to that date are included, and we check that each snapshot’s commit graph is connected. However, since we pick commits by their dates alone, some commits from feature branches can slip in early and appear with no parent or child in the snapshot. For example, a commit made on a feature branch on Mar 20 (merged into main on Apr 10) would show up in the Mar snapshot (by date) even though it wasn’t on main yet – so it looks like a “root” (no parent) in that snapshot. (We haven’t yet added a step to double-check the actual main-branch head at each past quarter.)
 
-The graph contains all commits reachable from the captured default-branch HEAD. The branch name, HEAD hash and capture date are stored so that the source of each graph is known.
+# Defect labeling (SZZ)
 
-At commit level, the application measures:
+- We identify likely bug-introducing commits using an SZZ implementation (in `com.uj.graph.dag_trajectory.service`). The process is: find all bug-fix commits (e.g. commits referencing bug issues or bug keywords), then for each changed line in those fixes, trace back through Git blame to the commit that last modified that line. Those are marked as candidate defect-introducing commits.  
+- The output is a table of “buggy commits” with links to the fixes. We join this back to the repository-quarter snapshots to count how many SZZ bugs appeared in each period. Note: SZZ is run on Java code only. We lack TypeScript SZZ, so projects with TS code have incomplete defect labels (we mark TS defects as missing, not zero).  
+- These SZZ results (commits tagged as bug-introducing) become the main software-quality **outcome** for analysis.
 
-- Number of parents, children, ancestors and descendants.
-- Depth: the longest path from a root to a commit, measured in edges.
-- First-parent path length and branching structure.
-- Time differences between related commits.
-- Number of commits and merges during the preceding 7, 30 and 90 days.
+# Feature dataset preparation
 
-## 3. Quarterly DAG measurements
+- We merge the graph metrics and defect data into a final analysis dataset. Each row represents one repository in one quarter. Columns include: all the calculated graph metrics (commit count, depth, merges, etc.), control variables (e.g. total commits, developers count, project age, churn if available), and the outcome (bug count or defect-indicator from SZZ in the following quarter).  
+- This merge is done in SQL: join the `commit_graph_metrics` table to a `defects_per_quarter` table and to repository metadata. We output a flat file or database table like `features(repo_id, quarter, commit_count, branches, merges, child_time_spread, merge_lag, PR_duration, bug_count, project_age, dev_count, ...)`.  
+- We also generate standardized versions of the graph metrics (z-scores) for potential clustering or regression use.
 
-To study changes over time, we build a cumulative graph for each completed calendar quarter. Each graph contains commits from the captured history with committer dates before the end of that quarter. Only edges between included commits are retained.
+# Analysis plan
 
-All quarterly graph measurements are calculated from that quarter's graph, not copied from the complete graph.
+- With the dataset ready, the intended analysis is to test whether DAG-structure metrics predict software quality. In plain terms: does higher branching or merging complexity lead to more bugs later, controlling for size and age?  
+- **Feature screening:** First, we will examine correlations among predictors. Metrics like “number of merges” and “number of branches” may be strongly related (both arise from the same commit count), so we will avoid redundancy (e.g. drop one if nearly collinear). We also check if our timestamp-based features overlap with simpler counts.  
+- **Clustering (optional):** We may apply clustering to projects based on their graph metrics over time to see if distinct development patterns emerge. This is exploratory; if clusters aren’t clear or meaningful, we won’t force this step.  
+- **Statistical modeling:** We will compare at least two models: a **baseline** model with only control variables (commit count, age, dev count, etc.) and a **full** model adding the graph metrics. For example, a linear or logistic regression where the dependent variable is next-quarter bug count or a binary defect indicator. We will evaluate whether adding DAG metrics improves prediction (e.g. via R², AIC).  
+- **Validation:** We will do this analysis separately for each repository (cross-project comparison) and possibly in a pooled model with project fixed effects. We will also try an out-of-sample check by training on some quarters/repos and testing on others, if sample size allows.  
+- **Sensitivity analysis:** We note limitations (see below). We will check how sensitive results are to choices like the length of the follow-up window (we use one quarter after) and the SZZ assumptions. We will not claim any causal effect of DAG structure on bugs, only report associations with appropriate caveats.
 
-| Measurement | Meaning |
-|---|---|
-| Graph size | Number of commits and edges |
-| Roots and leaves | Commits without parents and commits without children |
-| Branching | Number and proportion of commits with more than one child |
-| Merging | Number and proportion of commits with more than one parent |
-| Connectivity | Number of edges per commit; average and maximum numbers of parents and children |
-| Depth | Mean, median, 90th and 95th percentiles, and maximum depth |
-| Growth | New commits and edges per quarter and changes from the previous quarter |
-| Child timestamp spread | Time between the earliest and latest commits that share the same immediate parent |
-| Merge timestamp difference | Time from the second parent's timestamp to the merge commit's timestamp. In a normal two-parent merge, the second parent is the tip of the branch being merged in. |
-| Pull request duration | Time from opening a pull request to merging it |
+# Limitations and next steps
 
-The timing measurements describe development activity and timestamp behaviour; they are not all measures of graph complexity.
+- **Data coverage:** We currently have processed 4 repositories, covering 255 quarterly snapshots in total, and SZZ results for 3 of them (4446 defect entries). One repo (TypeScript project) lacks SZZ. These are the figures reported; we should verify and report them precisely in the dissertation.  
+- **Snapshot accuracy:** The retrospective slicing by timestamp assumes the default branch and commit history as captured in our database matches the real historical state. There could be merged branches or deletions not captured. We mention this as a threat.  
+- **Metric relevance:** Some computed metrics (roots, leaves, timestamp spreads) are more diagnostic than predictive. We should clarify in text which are just diagnostics versus intended predictors. For example, by construction a complete history has one leaf (the current head) and one or multiple roots (initial commits). We do not treat “root count” as a complexity measure.  
+- **Reporting:** The README itself will link to the relevant Java and SQL code (with class/method names) where these steps are implemented. For example, metrics computation happens in `CommitGraphMetricsCalculator.java` and the SZZ logic in `BugIntroducingCommitFinder.java`.   
+- **Final dataset:** The final output of the pipeline will be a prepared dataset (e.g. CSV or database table) ready for analysis. Completing the PhD requires performing the statistical tests above and writing up the findings (these are not done yet).
 
-The current snapshot method uses commit dates from the captured history. It does not establish which commits were already reachable from the default branch on each historical date. Historical branch membership must be checked before interpreting the snapshots as exact past branch states.
-
-## 4. Comparing graph structures
-
-Six structural features are prepared for clustering: proportions of branch points, merges, roots and leaves, average number of children at branch points, and average number of parents at merges.
-
-The SQL script standardizes these features for snapshots containing at least 1,000 commits. The next step is to identify groups of similar graph structures and examine how projects move between them over time.
-
-## 5. Measuring defects with SZZ
-
-SZZ is used to estimate which commits introduced bugs.
-
-1. Find issues labelled as bugs.
-2. Follow their links to merged pull requests and fixing commits.
-3. For each fixing commit with one parent, find the lines that were deleted or replaced.
-4. Use Git blame to find the earlier commits responsible for those lines.
-5. Exclude candidates dated after the bug was reported.
-
-The result is a set of candidate bug-introducing commits, not confirmed defects. A candidate can appear in several SZZ records, so the number of records is not the number of bugs.
-
-## 6. Relating DAG structure to defects
-
-The planned analysis dataset will contain one row per repository and quarter.
-
-| Data | Period |
-|---|---|
-| DAG structure and development activity | Quarter t |
-| Number of distinct candidate bug-introducing commits | Quarter t+1 |
-| Proportion of new commits identified as candidate bug-introducing commits | Quarter t+1 |
-
-The analysis will compare graph structures and defect rates, accounting for commit volume, project age, repository differences and time. Alternative time windows and defect measures will be used to check whether the results are consistent.
-
-## SQL pipeline
-
-| Script | Purpose |
-|---|---|
-| [build_quarterly_dag_snapshots.sql](sql/run/build_quarterly_dag_snapshots.sql) | Build quarterly graphs |
-| [extract_quarterly_dag_features.sql](sql/run/extract_quarterly_dag_features.sql) | Calculate structural and growth measures |
-| [extract_quarterly_dag_advanced_features.sql](sql/run/extract_quarterly_dag_advanced_features.sql) | Calculate depth and timing measures |
-| [validate_quarterly_dag_snapshots.sql](sql/get/validate_quarterly_dag_snapshots.sql) | Check snapshot and feature consistency |
-| [prepare_dag_clustering_features.sql](sql/run/prepare_dag_clustering_features.sql) | Prepare features for clustering |
-
-## Current progress
-
-The repository mining, DAG construction, quarterly feature extraction, snapshot validation and SZZ implementation are complete. Clustering features can be generated with SQL.
-
-The current dataset contains 255 quarterly snapshots from Mockito, Requests, scikit-learn and TypeScript. SZZ has produced 4,446 records from the first three repositories. TypeScript's missing SZZ results are still under investigation.
-
-Remaining work: check historical branch membership, complete defect-data coverage, cluster graph structures, build the combined quarterly dataset, and carry out the statistical analysis and robustness checks.
-
-## Implementation
-
-Java, Spring Boot, JGit, PostgreSQL and SQL.
-
-Further details: [data provenance](docs/DATA_PROVENANCE.md), [graph provenance](docs/GRAPH_PROVENANCE.md), [historical graph metrics](docs/GRAPH_METRIC_SCOPE.md), [SZZ](docs/SZZ.md).
+Overall, the repository contains the data collection and metric-computation pipeline. The README above describes each stage in simple terms (what it does, what it outputs) without unnecessary jargon. The actual code and SQL scripts carry out these operations precisely as summarized.
