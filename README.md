@@ -1,208 +1,197 @@
-# Repository-grounded PhD walkthrough
+# Commit DAG Research Workflow
 
-## What the research actually is
+## Scope and current state
 
-The PhD is about **whether the structure of a Git commit history is associated with software quality as a project evolves**.
+The repository implements a pipeline from GitHub repository data to quarterly commit-DAG measurements and SZZ-derived defect data. The main research object is the **commit DAG over time**. SZZ supplies defect-related outcomes; it is not the research subject. Historical measurements use the Git committer timestamp, while author time is stored separately. Root graph captures also retain the default branch, exact captured HEAD SHA and analysis time. citeturn941581view1turn941581view3
 
-A Git history is not a simple sequence of commits. Each commit points to one or more parents, so the history forms a directed acyclic graph. Branching creates divergent paths; merging reconnects them. Prior work has shown that commit-graph topology contains information about how distributed development is organised, and branching strategies and merge conflicts have separately been associated with software-quality outcomes. The useful research space here is therefore not “Git has branches,” but whether **measurable properties of the evolving commit DAG provide information about later defect-related outcomes after accounting for ordinary project growth and activity**. citeturn943081search0turn587377search4turn769503search2
+The currently reported dataset contains **255 quarterly snapshots across four repositories**. The currently reported SZZ export contains **4,446 rows across three repositories**; TypeScript has no persisted SZZ rows and is still under investigation. These counts are reported by the project and were not reproduced against the PostgreSQL database during this source-code review. citeturn941581view0
 
-This distinction matters. SZZ is not the subject of the PhD. It is one instrument used to construct a defect-related outcome. Likewise, the Java application is not the research contribution; it is the data-collection and measurement implementation.
+The source review below uses files directly resolved from the `main` branch. GitHub directory enumeration was not available through the research interface, so the entity and SQL sections list only files that could be directly verified. I do not add guessed filenames.
 
-A concise formulation is:
+## Data mined and stored
 
-> **Exposure:** structure of a repository's commit DAG at a particular point in its history.  
-> **Outcome:** later defect-related evidence derived from bug reports, fixing changes and SZZ.  
-> **Study design:** longitudinal comparison of graph structure and subsequent quality indicators.
+The verified JPA entities under `com.uj.graph.dag_trajectory.entity` are the following.
 
-The study is observational. An association between graph structure and later defects must not be described as evidence that the graph structure caused those defects.
-
-## What the repository actually implements
-
-The repository already contains most of the measurement infrastructure needed for that study. The important sequence is not “mine → run SZZ”; it is **mine → reconstruct the commit DAG → measure the DAG → repeat the measurement historically → construct defect indicators → align the two in time**.
-
-| Stage | What the repository does | Research role |
+| Entity | Stored data | Relationship / use |
 |---|---|---|
-| GitHub mining | Stores commits, parent relations, issues, labels, pull requests, releases and cross-links. `CommitEntity` preserves author and committer times; `PullRequestEntity` supplies PR creation and merge times. | Source data |
-| Graph construction | Constructs the commit DAG associated with the captured upstream/default-branch history and records graph provenance including branch, head SHA and analysis time. See `docs/DATA_PROVENANCE.md` and `docs/GRAPH_PROVENANCE.md`. | Defines the object being studied |
-| Commit/DAG measurement | Calculates structural properties from parent/child relations and graph position. | Complexity measurements |
-| Historical snapshots | Creates cumulative quarterly subgraphs and recalculates graph measurements inside each snapshot rather than reusing measurements from the final graph. See `docs/GRAPH_METRIC_SCOPE.md`, `sql/run/extract_quarterly_dag_advanced_features.sql` and `sql/get/validate_quarterly_dag_snapshots.sql`. | Longitudinal exposure |
-| Timing measurements | Calculates timing associated with branching, merging and pull requests. | Development-process context |
-| SZZ | Uses bug-labelled issues, merged PRs, fixing commits, JGit diffs and blame to obtain candidate bug-introducing commits. See `docs/SZZ.md`. | Quality measurement instrument |
-| Clustering preparation | Prepares standardized quarterly graph features. | Exploratory topology-pattern analysis; clustering itself is not yet a result |
-| Analysis dataset | The quarterly graph data can be combined with time-aligned defect indicators. | Remaining empirical study |
+| `CommitEntity` | project reference, commit SHA, author time, committer time, parent count, additional merge-parent count, merge flag | Core Git commit record. `(project_ref, commit_hash)` is unique. citeturn264749view0 |
+| `IssueEntity` | issue number, title, URL, state, creation/close times, time to close, comment count, related PR count, resolved flag, label count | Repository issue record. Used by issue labels and SZZ. citeturn761808view0 |
+| `IssueLabelEntity` | issue, raw label name, normalized `IssueLabelCategory` | Many-to-one to `IssueEntity`. `BUG` labels are the starting point for SZZ. citeturn264749view2turn432568view4 |
+| `PullRequestEntity` | PR number, title, URL, state, creation/merge times, time to merge, review/comment counts, additions, deletions, changed files | Repository PR record. Creation and merge timestamps are also used for quarterly PR-cycle-time measurements. citeturn761808view1 |
+| `ReleaseEntity` | GitHub release ID, name, tag, URL, creation/publication times, draft/prerelease state, author, days and commits since previous release | Optionally points to a `CommitEntity`. Stores release-level project evolution data. citeturn761808view2 |
+| `CommitCommentEntity` | commit SHA, project, URL, body, author, creation time, related PR/issue numbers, body length, sentiment score, bot flag | Commit-level discussion metadata. citeturn264749view5 |
+| `CommitCICDEntity` | commit SHA, workflow name/URL, run status/conclusion, start/end times, duration, success, attempt numbers | CI/CD information attached to commits. citeturn761808view3 |
+| `CommitIssueEntity` | commit SHA plus a copied issue record | Denormalized commit-to-issue data including issue timing, state and counts. citeturn761808view4 |
+| `CommitPullRequestEntity` | commit SHA plus a copied PR record | Denormalized commit-to-PR data including PR timing and change size. citeturn761808view5 |
+| `CommitIssueLinkEntity` | `CommitEntity` + `IssueEntity` | Explicit many-to-many link table between commits and issues. citeturn264749view11 |
+| `CommitPullRequestLinkEntity` | `CommitEntity` + `PullRequestEntity` | Explicit many-to-many link between commits and PRs. Used directly by SZZ and PR-cycle-time extraction. citeturn264749view12turn432568view4 |
+| `PullRequestIssueLinkEntity` | `PullRequestEntity` + `IssueEntity` | Explicit PR-to-issue link. Used to connect BUG issues to merged PRs for SZZ. citeturn264749view10turn432568view4 |
+| `ProjectGraphEntity` | `project_ref`, serialized graph JSON, optional `source_project_ref` | Stores complete graph captures and derived subgraphs. `source_project_ref = NULL` identifies root graphs. citeturn264749view13turn432568view6 |
+| `BugIntroducingCommitEntity` | project, issue, fixing commit SHA, blamed commit SHA/time, file path, attributed deleted-line count, algorithm, generation time | Final persisted SZZ candidate record. Unique at project + issue + fixing commit + candidate BIC + file. citeturn761808view6 |
+
+The two denormalized classes, `CommitIssueEntity` and `CommitPullRequestEntity`, coexist with the normalized `IssueEntity`/`PullRequestEntity` records and explicit link tables. For the longitudinal research dataset, the normalized tables and link entities are preferable because they preserve one issue/PR identity and explicit relationships. citeturn761808view4turn761808view5turn264749view11turn264749view12
+
+`ProjectGraphEntity` stores the serialized `GithubProjectAnalysis`. `DatabaseGithubProjectGraphStore` preserves `projectRef`, owner, repository name, cloned path, commits, default branch, captured HEAD SHA and analysis timestamp when it saves the graph. Root graphs are selected by `sourceProjectRef IS NULL`. citeturn432568view6
+
+## Commit DAG measurements
 
-The historical recalculation is an important part of the implementation. A depth or descendant-related value computed on the final graph can depend on commits that did not yet exist at an earlier observation date. Recomputing graph properties from snapshot-local edges avoids that particular form of future-information leakage. The need to handle branches and merges explicitly rather than silently linearising Git history is also supported by MSR research: different branch-handling methods produce different histories, and commit DAGs contain structure lost by simple sequential representations. citeturn701971search2turn701971search9
+`CommitGraphMetricsCalculator` converts commit snapshots into `CommitNode` objects. Each node is evaluated from its parent relationships, derived child relationships and committer timestamps. The root-graph values describe the complete captured graph. They must not be treated as historical values because later descendants can change child-, descendant- and branch-related measurements. Historical values must be recomputed after applying a cutoff. citeturn822189view0turn941581view2
 
-### What the current measurements mean
+The calculator produces these actual commit-level metrics:
 
-The README should name measurements by what they calculate rather than by terms such as “parallel activity” or “time to merge.”
+| Metric | Exact meaning in the implementation |
+|---|---|
+| `parentCount` | Number of direct parents of the commit. |
+| `mergeParentCount` | `max(0, parentCount - 1)`. |
+| `childCount` | Number of commits that directly name this commit as a parent. |
+| `graphDepth` | Root = `0`; otherwise `max(parent depth) + 1`. |
+| `firstParentDistance` | Number of first-parent links followed backwards until the chain reaches a root, missing node or already-known distance. |
+| `ancestorCount` | Number of distinct commits reachable by repeatedly following parent links. |
+| `descendantCount` | Number of distinct commits reachable by repeatedly following child links. |
+| `subtreeSize` | `descendantCount + 1`. |
+| `primaryParentLagSeconds` | Non-negative difference between this commit's timestamp and its first parent's timestamp. |
+| `ancestorSpanSeconds` | Non-negative difference between this commit and the earliest timestamp found in its ancestor history. |
+| `childLagSeconds` | Smallest non-negative timestamp difference to any direct child; `0` when no usable child exists. |
+| `branchPoint` | `true` when `childCount > 1`. |
+| `branchDepth` | Number of first-parent steps backwards until a root/missing node or a first parent that itself has more than one direct child. |
+| `branchWidth` | Equal to direct `childCount`. |
+| `branchLifetimeSeconds` | Difference between this commit's timestamp and the latest timestamp among its descendants. |
+| `branchDivergenceSpanSeconds` | Latest direct-child timestamp minus earliest direct-child timestamp. |
+| `commitsIn7d` | Number of commits in the inclusive 7-day window ending at this commit. |
+| `commitsIn30d` | Same for 30 days. |
+| `commitsIn90d` | Same for 90 days. |
+| `mergeCommitsIn7d` | Commits with more than one parent in the same 7-day window. |
+| `mergeCommitsIn30d` | Same for 30 days. |
+| `mergeCommitsIn90d` | Same for 90 days. |
 
-**Graph size** is the number of commits and edges present in the snapshot. These are primarily scale variables rather than evidence of complexity by themselves.
+The construction of the first set of metrics is visible in `toCommitNode()`. citeturn822189view0 The graph-depth, first-parent, ancestor, branch-depth and descendant calculations are implemented explicitly in the calculator. citeturn566348view0turn566348view1turn566348view2 The timestamp and activity measurements are also calculated directly from commit times and parent/child relationships. citeturn566348view3turn566348view4
 
-**Commit depth** records how far commits lie through the history according to the graph-depth calculation. The quarterly SQL now recomputes this using the edges present in that historical snapshot (`sql/run/extract_quarterly_dag_advanced_features.sql`). Depth distributions therefore describe the shape of that snapshot rather than the final repository.
+For historical analysis, `sliceByCutoff()` keeps commits whose `committedAt` is strictly before the cutoff and removes parent edges whose parent is outside that selected set. The project documentation requires metrics to be rebuilt from that induced graph rather than copied from the final graph. citeturn822189view0turn941581view2
 
-**Parent count** describes how many earlier commits a commit directly joins. A normal commit normally has one parent; a conventional merge commit has two. This directly identifies merging structure.
+The quarterly SQL additionally produces snapshot-level measurements. `extract_quarterly_dag_features.sql` calculates:
 
-**Child count** describes how many later commits directly use a commit as a parent. More than one child represents a point at which history splits into different development paths.
+| Quarterly variable | Calculation |
+|---|---|
+| `commit_count` | Number of commits currently in the snapshot. |
+| `edge_count` | Number of parent→child edges in the snapshot. |
+| `root_count` | Commits with zero snapshot parents. |
+| `leaf_count` | Commits with zero snapshot children. |
+| `branch_point_count` | Commits with more than one direct child. |
+| `merge_commit_count` | Commits with more than one parent. |
+| `avg_parent_count`, `max_parent_count` | Distribution of direct parents. |
+| `avg_child_count`, `max_child_count` | Distribution of direct children. |
+| `branch_point_rate` | `branch_point_count / commit_count`. |
+| `merge_rate` | `merge_commit_count / commit_count`. |
+| `edges_per_commit` | `edge_count / commit_count`. |
+| `roots_per_1000_commits` | `root_count × 1000 / commit_count`. |
+| `quarter_new_commit_count` | Commits whose timestamp is inside that quarter. |
+| `quarter_new_edge_count` | Increase in cumulative edge count since the previous snapshot. |
+| `new_commits_share` | New commits divided by cumulative snapshot commits. |
+| `new_edges_per_new_commit` | New edges divided by new commits. |
+| `commit_growth_rate` | Current quarter's new commits relative to previous quarter's new commits, minus one. |
+| `edge_growth_rate` | Current quarter's new edges relative to previous quarter's new edges, minus one. |
 
-**Branch-point timestamp spread** is calculated only at such a split: it is the difference between the timestamps of the earliest and latest direct child commits. In plain language, it records **how far apart in time the different children of the same commit were created**. It should not be called “time between parallel commits.”
+These fields and formulas are defined directly in `sql/run/extract_quarterly_dag_features.sql`. citeturn753881view1
 
-**Second-parent timestamp lag** is calculated for merges: **merge-commit timestamp minus the timestamp of its second parent**. The second parent conventionally represents the tip of the history being merged. The measure therefore tells us how old that tip was at the merge commit's timestamp. It does **not** tell us how long the branch existed, and it should not be labelled “time to merge.”
+`extract_quarterly_dag_advanced_features.sql` adds four groups of measurements. First, it recalculates depth using only snapshot edges, with root depth `0` and every other node `max(parent depth) + 1`, then stores mean, p50, p90, p95 and maximum. citeturn822189view3turn508135view0 Second, for each branching commit it calculates **latest direct-child timestamp minus earliest direct-child timestamp**, then stores p50 and p90. This is the time separation between the direct children of the same commit; it is not branch lifetime. citeturn508135view0 Third, for a merge it calculates **merge commit timestamp minus second-parent timestamp** and stores p50/p90 of non-negative values plus the number of negative timestamp anomalies. It is explicitly diagnostic and is not branch lifetime or PR duration. citeturn508135view1 Fourth, PR duration is simply **merged timestamp minus created timestamp** for PRs merged during the quarter, again with p50, p90 and negative-value anomaly counts. citeturn508135view1turn508135view2
 
-**Pull-request duration** is much simpler: **merged timestamp minus PR creation timestamp**. It measures elapsed time from opening the PR until merging.
+## SQL dataset construction
 
-The SQL also records merge counts and distributional observations around these quantities. These measurements should remain separate conceptually. Structural DAG measurements describe the shape of history; PR duration describes the collaboration process around that history.
+The verified execution chain is straightforward.
 
-Commit timestamps themselves require validation. Empirical work has shown that Git author and committer timestamps can contain anomalies and can diverge because of operations such as rebasing and cherry-picking. The repository's preservation of both values is therefore useful; the empirical study should explicitly document which clock is used for each construct and run timestamp-quality checks. citeturn164922search0turn164922search3
+`sql/run/build_quarterly_dag_snapshots.sql` is the first derived-data stage. It creates and rebuilds `dag_source_commits`, `dag_source_edges`, `dag_snapshots`, `dag_snapshot_commits` and `dag_snapshot_edges`. It extracts commits from root `project_graphs.graph_json`, expands the stored parent arrays into parent→child edges, generates completed-quarter cutoffs, includes commits with `commit_time < cutoff_at`, keeps only edges whose two endpoints exist in the snapshot, and updates snapshot commit/edge counts. citeturn153149view0
 
-## What is already empirically verified
+`sql/run/extract_quarterly_dag_features.sql` runs after the snapshot tables exist. It rebuilds `dag_snapshot_features` from `dag_snapshots`, `dag_snapshot_commits` and `dag_snapshot_edges`. This is the basic quarterly structural dataset: size, roots/leaves, branch points, merges, degrees, rates and quarter-over-quarter activity/growth. citeturn753881view1
 
-The present exported dataset is sufficient to say that the pipeline works on real repositories, but it is **not yet sufficient to claim the PhD result**.
+`sql/run/extract_quarterly_dag_advanced_features.sql` runs after the snapshot tables exist. It rebuilds `dag_snapshot_advanced_features`. Its inputs are the snapshot tables plus `dag_source_edges`, `dag_source_commits`, `commits`, `commit_pull_request_links` and `pull_requests`. It recomputes depth, calculates direct-child timestamp spread, merge counts, second-parent timestamp differences and PR duration. citeturn822189view3turn508135view2
 
-The verified graph sample contains four repositories: Mockito, Requests, TypeScript and scikit-learn. Together they contain **255 quarterly snapshots**. The snapshot validation queries returned no violations, and all 255 advanced-feature records report snapshot-recomputed valid depth.
+`sql/get/validate_quarterly_dag_snapshots.sql` is validation, not feature extraction. It checks that no commit is at or after a snapshot cutoff, every snapshot edge has both endpoints, stored parent counts match snapshot edges, snapshot metadata counts match materialized rows, all source edges whose endpoints are present are represented, advanced depth is snapshot-recomputed and complete, every snapshot has one advanced-feature row, and PR-duration observation/anomaly counters are not negative. The script states that these checks should return zero violations. citeturn822189view2
 
-The SZZ export contains **4,446 persisted rows**, covering **2,392 distinct candidate bug-introducing commit hashes across three repositories**. Those two numbers must not be treated as interchangeable. A persisted SZZ row represents an issue/fixing-commit/BIC/file relationship, so one candidate BIC can generate multiple rows.
+The practical order is therefore:
 
-TypeScript currently has **no persisted SZZ output**, despite having substantial bug-labelled issue, PR and commit-link input. That means its SZZ status is unresolved. It does **not** mean that TypeScript has zero defects or zero bug-introducing commits.
+`project_graphs`  
+→ `build_quarterly_dag_snapshots.sql`  
+→ `extract_quarterly_dag_features.sql`  
+→ `extract_quarterly_dag_advanced_features.sql`  
+→ `validate_quarterly_dag_snapshots.sql`  
+→ join quarterly graph features with quarterly quality outcomes.
 
-That caution is important beyond TypeScript. SZZ begins with a fixing change and blames lines modified by the fix to earlier changes. The original SZZ paper introduced this basic backwards-tracing idea; later evaluations have demonstrated substantial false positives, tangled-change problems and “ghost commits” that ordinary line-based SZZ cannot recover. Candidate BICs must therefore be described as **SZZ-derived candidates**, not ground truth. citeturn587377search0turn769503search5turn769503search7turn769503search10
+The first three scripts create or rebuild derived tables; the last one checks them. citeturn153149view0turn753881view1turn508135view2turn822189view2
 
-The implementation in `docs/SZZ.md` is relatively conservative in some useful ways: it starts from explicitly BUG-labelled issues, follows issue-to-PR and PR-to-commit links, restricts processing to merged PRs, processes single-parent fixing commits, and rejects blamed commits whose committer timestamp is later than the issue creation time. It still inherits the fundamental limitations of line-based SZZ: unrelated edits within a fixing commit, addition-only fixes, refactorings, comments/formatting and fixes that modify different files from those that introduced the defect can all affect ascertainment. Those limitations are well documented in the SZZ literature. citeturn769503search4turn235233search5
+Only `sql/get/validate_quarterly_dag_snapshots.sql` could be directly resolved from `sql/get/` during this review. I therefore cannot truthfully enumerate additional files in that directory from the available source interface. They should be added to this document only after their exact filenames and contents are retrieved; they should not be reconstructed from memory or guessed.
 
-## Methodological problems that must be handled before modelling
+## SZZ and the quality outcome
 
-### Retrospective default-branch reachability
+`SzzAnalysisService` operates only on root repository graphs. It selects distinct issues with an `IssueLabelCategory.BUG` label and removes BUG issues without a creation timestamp from attribution. It then follows `PullRequestIssueLinkEntity` records, keeps merged PRs, follows `CommitPullRequestLinkEntity` records and builds fixing-commit candidates. citeturn432568view4
 
-This is the most important graph issue left to audit.
+For each fixing commit, the implementation calls `SzzLineBlamer`. Only commits with exactly one parent are analyzed. The parent is diffed against the fixing commit; deleted or replaced pre-fix lines are blamed against the parent version of the file. A blamed commit is discarded for a particular issue when its committer timestamp is later than the issue creation timestamp. citeturn822189view1turn432568view4
 
-The quarterly pipeline currently starts from the commits contained in a captured graph and creates historical observations using a time cutoff. That is better than calculating historical metrics on the final graph, but **timestamp filtering alone is not necessarily equivalent to reconstructing what was reachable from the default branch at that historical date**.
+The persisted unit is:
 
-Consider a feature branch containing commits dated January and February that is merged into `main` in May. When examining a March snapshot retrospectively, those January and February commits have old timestamps, but they were not yet reachable from `main` in March. If the snapshot includes them simply because their commit timestamps precede March, information from a later integration event has leaked backwards.
+`project + bug issue + fixing commit + candidate bug-introducing commit + file`
 
-The required validation is concrete: every quarterly snapshot should be rooted at a **historical cutoff head**, and every commit in that snapshot should be an ancestor of that head. The current default-branch first-parent history can provide a practical reconstruction of cutoff heads for the surviving current history. This will not recover commits that disappeared through historical force-pushes or rewriting, so that limitation must remain explicit. Research on distributed repositories confirms that the development history visible through one official repository can differ materially from broader development history, while branch-aware mining itself changes the histories recovered by MSR analyses. citeturn701971search6turn701971search2
+`deleted_lines` stores the number of deleted/replaced lines attributed to that candidate commit in that file. The algorithm identifier is `SZZ_LINE_BLAME_V2`. citeturn761808view6turn822189view1
 
-### Cumulative growth and size confounding
+A raw SZZ row therefore must **not** be used as “one bug”. One candidate commit can produce several rows because the same candidate can be associated with multiple files, fixing commits or issues. The analysis dataset should derive explicit outcomes from these rows rather than use the raw row count by default. This follows directly from the persisted key and row definition. citeturn761808view6turn822189view1
 
-Many graph measurements mechanically increase as a repository grows. A repository with 30,000 commits has more opportunity to have greater depth, more merges and more branch points than a repository with 5,000 commits. Defects and bug reports also tend to have more opportunities to occur when more development is taking place.
+For this PhD, the useful derived quarterly quality variables are:
 
-A simple correlation such as
+| Outcome | Construction |
+|---|---|
+| `bic_commit_count` | Number of distinct `bic_commit_hash` values whose candidate commit timestamp falls in the outcome quarter. |
+| `bic_rate` | `distinct BIC commits / commits in that outcome quarter`. |
+| `szz_bug_issue_count` | Number of distinct BUG issues represented by SZZ candidates for the defined outcome period. |
+| `szz_row_count` | Raw persisted rows; retain as a diagnostic only. |
 
-`graph depth → SZZ count`
+The first two should be the main defect-related outcomes. The third provides an issue-level alternative. The fourth measures SZZ relationship volume, not defect incidence.
 
-would therefore be weak evidence. It may merely recover
+TypeScript must remain excluded from the primary SZZ-based model until its missing output is explained, or it must be represented explicitly as missing quality data. A repository with no persisted SZZ rows cannot automatically be assigned `bic_count = 0`; the project currently reports that TypeScript has unresolved SZZ coverage. citeturn941581view0
 
-`more development → larger graph and more defects`.
+## Dataset to complete the PhD
 
-Change size, churn, history and diffusion are established predictors in defect studies, and JIT quality research routinely incorporates such activity variables. citeturn799284search8
+The final analysis table should have **one row per repository and graph quarter**. This matches the grain already produced by `dag_snapshot_features` and `dag_snapshot_advanced_features`, both of which use a unique `(project_ref, quarter_start)` observation. citeturn753881view1turn822189view3
 
-The analysis should therefore contain both **raw structural values** and **scale-aware values**. Appropriate examples for this dataset are merge commits per new commit, branch points per new commit, candidate BICs per new commit, median/p90 timing measurements rather than their sums, quarterly changes in structural measurements, and explicit controls for commit volume and project age.
+Each row should contain three groups of data:
 
-This is especially important for clustering. Clustering the existing standardized cumulative values may simply create “small/early”, “medium” and “large/late” groups. A topology cluster is useful only if it is not merely a disguised measure of repository size or time.
+| Group | Variables |
+|---|---|
+| DAG state at quarter `t` | depth statistics, branch-point count/rate, merge count/rate, parent/child-degree measures, edge density, direct-child timestamp spread, second-parent timestamp difference |
+| Development activity at `t` | new commits, new edges, PR duration, project age and other available activity counts |
+| Quality outcome after `t` | distinct candidate BIC count/rate and distinct SZZ-linked bug issues during the defined future period |
 
-### SZZ ascertainment
+The temporal join must keep the graph state before the outcome. A direct first analysis is:
 
-The probability of receiving an SZZ label depends on more than whether a defect existed. A defect must be represented by a suitable bug issue, linked to a PR, the PR must be merged, usable fixing commits must be identified, and the diff/blame operation must produce eligible blamed lines.
+`DAG features in quarter t → candidate BICs in quarter t+1`
 
-That pipeline needs to become explicit data.
+Do not assign SZZ data by the quarter when SZZ was executed. Use the candidate commit timestamp stored in `BugIntroducingCommitEntity` to place the candidate BIC in its historical quarter. citeturn761808view6
 
-For every repository-quarter, retain counts for:
+The primary dataset-building work still required is concrete:
 
-`BUG issue → linked PR → merged PR → linked fixing commit → SZZ-eligible fixing commit → SZZ result`.
+1. Resolve TypeScript SZZ and record whether the run fails, succeeds with zero candidates, or loses candidates at one of the BUG issue → merged PR → fixing commit → blame stages. The implementation already exposes the relevant counts such as missing issue dates, analyzed fixes, skipped non-single-parent fixes and excluded post-report attributions. citeturn432568view4
+2. Create a quarterly SZZ outcome table with distinct candidate BIC hashes, distinct linked BUG issues and raw SZZ row count.
+3. Join outcome quarter `t+1` to DAG-feature quarter `t` by `project_ref`.
+4. Drop or mark quarters for which the required future quality-observation window is not complete.
+5. Keep both raw counts and rates. In particular, retain commit volume so that a larger repository is not compared with a smaller repository only through cumulative counts.
+6. Inspect correlations among DAG predictors before modelling. Depth, commit count, edge count and ancestor-related measurements can move together mechanically.
+7. Fit a longitudinal count model for `bic_commit_count`; use outcome-quarter commit volume as exposure/offset when modelling a defect-introduction rate. Include repository identity and calendar/project-time terms. Test overdispersion before choosing Poisson versus negative-binomial form.
+8. Run the same model with `bic_rate`, distinct SZZ-linked BUG issues and alternative future windows as robustness checks.
+9. Run the analysis once with the basic quarterly features and once with the advanced features. Do not put every correlated metric into a single model.
+10. Report the results as associations between earlier DAG measurements and later SZZ-derived defect indicators. The current implementation and data are observational; no intervention or causal identification is present in the repository.
 
-TypeScript currently demonstrates why this matters. A project can have a large bug-report population yet have no persisted final SZZ rows for reasons unrelated to true defect incidence.
+One additional historical-snapshot check remains important. `build_quarterly_dag_snapshots.sql` currently selects commits by `commit_time < cutoff_at` from the final captured root graph. citeturn153149view0 This reconstructs a timestamp-cut graph, but it does not by itself prove that every selected commit was reachable from the default branch at that historical date. The next snapshot revision should therefore store or reconstruct a historical cutoff HEAD and retain only its ancestors. This is a **proposed correction**, not functionality currently demonstrated by `build_quarterly_dag_snapshots.sql`.
 
-### Right censoring
+The completed research pipeline is therefore:
 
-A recent commit that appears “clean” may simply not have had enough time for its defect to be discovered, reported and fixed. Software-defect research calls this verification latency. Studies have observed that defect labels can arrive months or years after the inducing change, and evaluations that ignore chronology can produce misleading results. citeturn235233search0turn235233search2
+`GitHub entities`  
+→ `root commit DAG`  
+→ `commit-level DAG metrics`  
+→ `quarterly DAG snapshots`  
+→ `quarterly structural and timing features`  
+→ `validated snapshots`  
+→ `SZZ candidate bug-introducing commits`  
+→ `quarterly quality outcomes`  
+→ `lagged repository-quarter panel`  
+→ `longitudinal statistical analysis`  
+→ `robustness checks`.
 
-The final quarters therefore cannot be treated in exactly the same way as old quarters. The study needs a fixed observation horizon or a sensitivity analysis using several horizons. For example, a BIC outcome could be considered mature only when at least 12 months of subsequent issue/fix history are available. Six-, twelve- and eighteen-month horizons can then test whether conclusions depend on that choice.
-
-### Temporal alignment
-
-The clean longitudinal unit is:
-
-`graph at quarter t → defects introduced during a defined future window`.
-
-The outcome should not be “all SZZ rows known by quarter t,” because those rows are partly determined by later bug discovery and fixes.
-
-A straightforward primary outcome is:
-
-**number of distinct candidate BIC commits occurring in quarter t+1 / number of commits occurring in quarter t+1.**
-
-A secondary outcome can use distinct bug issues linked through SZZ rather than candidate commits. Raw SZZ row count should remain diagnostic because the row count multiplies across files, fixes and issues.
-
-This preserves the direction of time: DAG state first, subsequent defect-related outcome second.
-
-## Concrete empirical work remaining
-
-The remaining work can be stated as executable research tasks rather than broad dissertation language.
-
-| Action | Input | Output | Validation criterion |
-|---|---|---|---|
-| Resolve TypeScript SZZ | TypeScript project, local clone, `/szz` endpoint, application log | Successful SZZ output or documented failure reason | Determine whether execution fails, succeeds with zero candidates, or loses candidates at a specific eligibility stage |
-| Audit historical reachability | Current default-branch DAG, first-parent chain, quarterly cutoff dates | `cutoff_head_sha` and ancestor set for every quarter | No snapshot commit may fall outside the ancestors of its cutoff head |
-| Compare snapshot constructions | Current cumulative timestamp snapshots vs reachability-corrected snapshots | Per-feature differences by repository-quarter | Quantify how many commits and metric values change; report as a sensitivity result |
-| Validate timestamps | `author_at`, `committed_at`, graph edges | anomaly table | Count parent-after-child timestamps, extreme dates and author/committer differences; document exclusions |
-| Build activity variables | commits and edges by quarter | new commits, new merges, branch points and repository age | Every cumulative count reconciles with quarter increments |
-| Build SZZ ascertainment table | bugs, PR links, merge states, commit links, SZZ output | eligibility funnel per repository-quarter | Every loss between stages is counted; TypeScript can be located in the funnel |
-| Build outcome table | candidate BIC hashes plus commit dates | distinct BIC count/rate by quarter | Deduplicate hashes; do not substitute SZZ row count for BIC count |
-| Apply censoring policy | study end date and candidate BIC/fix dates | mature analysis quarters | Every analysed outcome quarter has the chosen future observation window |
-| Construct lagged panel | quarterly graph features and mature SZZ outcomes | one row per project-quarter | Feature quarter precedes outcome quarter; no future feature enters earlier observations |
-| Deconfound size | graph features plus activity variables | raw and scale-adjusted feature matrices | Correlation with commit count is inspected before modelling |
-| Finish clustering analysis | standardized, scale-aware quarterly graph features | exploratory graph-state clusters | Report silhouette/stability and project/time composition; reject interpretation if clusters only reproduce size/project identity |
-| Fit longitudinal models | lagged project-quarter panel | effect estimates with uncertainty | Include project effects, activity/size controls, time trend and overdispersion where needed |
-| Run robustness checks | alternative snapshots, clocks, horizons and outcomes | comparison table | Main direction and practical magnitude are reported across specifications |
-
-The final statistical model should match the outcome. A count of candidate BIC commits is naturally a count outcome; if its variance substantially exceeds its mean, a negative-binomial specification is preferable to naïve linear regression. Using the number of commits in the outcome quarter as an offset gives an incidence-rate interpretation. With only **four repositories**, however, strong population-level inference is not justified. Four repositories can support a detailed longitudinal multi-case study, but a claim about software projects generally requires a materially larger repository sample.
-
-The model should therefore start with something close to:
-
-`BIC_count_(project,t+1) ~ DAG_features_(project,t) + development_activity_(project,t) + project + time`
-
-with
-
-`offset = log(commits_(project,t+1))`.
-
-Autocorrelation, lag length and alternative future windows should then be checked rather than automatically adding more predictors.
-
-Clustering should be completed **before being described as a result but not necessarily before regression**. It has a different purpose: finding recurring graph states. Regression tests whether specific graph properties are associated with later outcomes. Neither result should be used as proof of causality.
-
-## Where the actual PhD contribution can be
-
-The novelty is **not** “using a graph for Git.” Commit-DAG topology has already been explicitly studied. Biazzini, Monperrus and Baudry classified topologically important commits and showed recurring structural patterns in Git histories in 2014. A 2026 study has also examined large-scale topology of public software-development history using Software Heritage. citeturn943081search0turn701971search1
-
-The novelty is also **not** “branches affect quality.” Shihab, Bird and Zimmermann studied branching strategy and software quality, and later work has investigated merge conflicts and defect risk. citeturn587377search4turn769503search2
-
-The defensible contribution is narrower and more interesting:
-
-**Treat the native commit DAG as a longitudinal measurable property of the development process, reconstruct its structure at repeated historical points, and test whether changes in that structure carry information about subsequent defect-related outcomes beyond repository size and ordinary development activity.**
-
-That differs from work focused on branch names, one branching strategy, individual merge conflicts, file-level histories or static final-repository topology. Existing research already establishes that topology carries development-process information and that branching/merging can matter for quality; your study can connect those lines through a **time-resolved DAG-to-quality design**. citeturn943081search6turn701971search2turn587377search4turn769503search2
-
-That should still be presented as a **novelty claim to be validated by the dissertation's systematic literature review**, not as an established “first.” The literature found here contains adjacent work, and the strongest thesis will distinguish itself by its measurement design rather than by an unsupported priority claim.
-
-Construct validity will be central. “DAG complexity” cannot mean every number computed from a DAG. Each selected feature needs a stated interpretation: branching intensity, merging intensity, historical depth, persistence/timing of divergence, or integration timing. Likewise, “software quality” in the main analysis means a specific **SZZ-derived defect-related indicator**, not software quality in every possible sense. The limitations of SZZ are sufficiently large that terminology must remain precise. citeturn769503search6turn235233search5
-
-# README-ready research description
-
-## Research workflow
-
-This project studies how the structure of a Git commit history changes over time and whether those changes are associated with later defect-related activity.
-
-**Repository mining.** Commits, parent relationships, issues, pull requests, labels, releases and their links are collected from GitHub. Author and committer timestamps are stored separately.
-
-**Commit graph construction.** Commits reachable from the repository's upstream history form a directed acyclic graph. Each commit is a node and each parent relationship is an edge.
-
-**Graph measurement.** The graph is measured using properties such as commit depth, branching points, merge commits and the number of parent and child relationships. Timing measurements describe the time spread between children of the same branching commit, the timestamp difference between a merge and its second parent, and the time from opening a pull request to merging it.
-
-**Historical measurement.** Each repository is reconstructed at quarterly points in its history. Graph measurements are recalculated inside every historical snapshot so that later commits do not affect earlier graph metrics.
-
-**Defect measurement.** Bug-labelled issues are linked to merged pull requests and fixing commits. SZZ traces changed lines from fixing commits back to earlier commits that may have introduced the defect. These commits are treated as candidate bug-introducing commits, not confirmed causes.
-
-**Longitudinal analysis.** Graph measurements from one quarter are aligned with defect-related indicators from later quarters. Repository size, development activity, time and incomplete recent defect histories are controlled so that simple project growth is not mistaken for graph complexity.
-
-**Exploratory graph states.** Standardized quarterly graph features are prepared for clustering to determine whether recurring commit-DAG structures exist. Feature preparation is implemented; clustering results have not yet been established.
-
-The current verified dataset contains **four repositories and 255 validated quarterly graph snapshots**. The current SZZ export contains **4,446 rows representing 2,392 distinct candidate bug-introducing commit hashes across three repositories**. TypeScript SZZ coverage remains unresolved and is not interpreted as zero defects.
-
-The remaining work is to correct and validate historical default-branch reachability, resolve TypeScript SZZ, build the time-aligned project-quarter dataset, handle repository size and SZZ censoring, complete exploratory clustering, and perform the longitudinal statistical analysis. memcite
+The repository already implements the pipeline through quarterly feature extraction, validation and SZZ candidate generation. citeturn153149view0turn753881view1turn508135view2turn822189view2turn432568view4 The remaining PhD work is to finish quality-data coverage, construct the time-aligned panel, perform the statistical analysis and document sensitivity to outcome definition, lag length, repository size, timestamp anomalies and historical snapshot construction.
