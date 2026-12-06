@@ -4,12 +4,12 @@ This project studies the relationship between the structure of a software projec
 
 ## Workflow
 
-1. **Collect repository data** — retrieve commits, parent relationships, issues, labels, pull requests, releases, comments, and CI/CD data from GitHub.
-2. **Build commit graphs** — represent commits as nodes and parent-child relationships as directed edges.
-3. **Measure graph complexity** — calculate graph size, roots, leaves, branching, merges, parent/child counts, and graph depth. Also measure the time between parallel commits, time to merge, and pull request duration.
-4. **Track graph complexity over time** — create quarterly snapshots containing only commits available at each quarter's cutoff, then calculate the metrics for each snapshot.
-5. **Identify potential bug-introducing commits** — use SZZ to trace bug fixes back to earlier commits that may have introduced the bugs.
-6. **Study the relationship** — compare graph complexity in one quarter with bug-related indicators in subsequent quarters.
+1. **Collect repository data** - retrieve commits, parent relationships, issues, labels, pull requests, releases, comments, and CI/CD data from GitHub.
+2. **Build commit graphs** - represent commits as nodes and parent-child relationships as directed edges.
+3. **Measure graph complexity** - calculate graph size, roots, leaves, branching, merges, parent/child counts, and graph depth. Also measure the time between parallel commits, time to merge, and pull request duration.
+4. **Track graph complexity over time** - create quarterly snapshots containing only commits available at each quarter's cutoff, then calculate the metrics for each snapshot.
+5. **Identify potential bug-introducing commits** - use SZZ to trace bug fixes back to earlier commits that may have introduced the bugs.
+6. **Study the relationship** - compare graph complexity in one quarter with bug-related indicators in subsequent quarters.
 
 ## Implementation
 

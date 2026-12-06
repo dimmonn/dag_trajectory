@@ -122,8 +122,9 @@ public class SzzAnalysisService {
         int postReportLineAttributionsExcluded = 0;
         int failedFixCommits = 0;
         long generatedAt = Instant.now().getEpochSecond();
-
+        int index = 0;
         for (Map.Entry<String, Set<String>> fixingCommit : issueIdsByFixCommit.entrySet()) {
+            index++;
             SzzLineBlamer.BlameOutcome outcome;
             try {
                 outcome = lineBlamer.blame(clonePath, fixingCommit.getKey());

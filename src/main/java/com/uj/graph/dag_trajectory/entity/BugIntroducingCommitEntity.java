@@ -5,11 +5,13 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
+import lombok.ToString;
 
 @Entity
 @Table(name = "bug_introducing_commits", uniqueConstraints = @UniqueConstraint(
         name = "uk_szz_project_issue_fix_bic_file",
         columnNames = {"project_ref", "issue_number", "fix_commit_hash", "bic_commit_hash", "file_path"}))
+@ToString
 public class BugIntroducingCommitEntity {
     @Id
     @Column(name = "id", nullable = false, updatable = false)
