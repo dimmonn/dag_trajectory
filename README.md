@@ -42,14 +42,20 @@
 - This merge is done in SQL: join the `commit_graph_metrics` table to a `defects_per_quarter` table and to repository metadata. We output a flat file or database table like `features(repo_id, quarter, commit_count, branches, merges, child_time_spread, merge_lag, PR_duration, bug_count, project_age, dev_count, ...)`.  
 - We also generate standardized versions of the graph metrics (z-scores) for potential clustering or regression use.
 
-# Analysis plan
+## Analysis plan
 
-- With the dataset ready, the intended analysis is to test whether DAG-structure metrics predict software quality. In plain terms: does higher branching or merging complexity lead to more bugs later, controlling for size and age?  
-- **Feature screening:** First, we will examine correlations among predictors. Metrics like “number of merges” and “number of branches” may be strongly related (both arise from the same commit count), so we will avoid redundancy (e.g. drop one if nearly collinear). We also check if our timestamp-based features overlap with simpler counts.  
-- **Clustering (optional):** We may apply clustering to projects based on their graph metrics over time to see if distinct development patterns emerge. This is exploratory; if clusters aren’t clear or meaningful, we won’t force this step.  
-- **Statistical modeling:** We will compare at least two models: a **baseline** model with only control variables (commit count, age, dev count, etc.) and a **full** model adding the graph metrics. For example, a linear or logistic regression where the dependent variable is next-quarter bug count or a binary defect indicator. We will evaluate whether adding DAG metrics improves prediction (e.g. via R², AIC).  
-- **Validation:** We will do this analysis separately for each repository (cross-project comparison) and possibly in a pooled model with project fixed effects. We will also try an out-of-sample check by training on some quarters/repos and testing on others, if sample size allows.  
-- **Sensitivity analysis:** We note limitations (see below). We will check how sensitive results are to choices like the length of the follow-up window (we use one quarter after) and the SZZ assumptions. We will not claim any causal effect of DAG structure on bugs, only report associations with appropriate caveats.
+1. **Predictive goal:** We will check if commit-graph features (like number of branches or merges) are linked to more bug-introducing commits in the following quarter. For example, suppose Project A and B each have 100 commits this quarter. A has many merges and B has few. We ask: does A get more SZZ-detected bug-introducing commits next quarter? We use a count-based model (e.g. Poisson) with each project-quarter’s commit count as an exposure (offset) to predict next-quarter bug-intro commit counts. We always control for project size (total commits) and age so we compare “apples to apples.”
+
+2. **Feature screening:** Before modeling, we look for redundant metrics. If two metrics move together (like “number of merges” and “number of branches”), we keep only one to avoid duplication. This keeps our model simpler. For example, if merges and branches are almost identical, we drop “branches.” We also check if our time-based features overlap with basic counts and drop or combine as needed.
+
+3. **(Optional) Clustering:** We may group project-quarters by their graph metrics to see if common patterns emerge. For instance, one cluster might be “high-merge, high-branch” projects and another “linear-history, low-activity” projects. This is exploratory. If clear clusters appear, it helps us understand typical development modes. If not, we skip clustering and stick to the analysis of individual metrics.
+
+4. **Statistical modeling:** We fit two count models for the number of bug-introducing commits in the next quarter. The **baseline model** uses only control variables (total commits in this quarter and project age). The **full model** adds the DAG structure metrics. Both models treat the commit count of the current quarter as an offset (exposure). We compare them using metrics like AIC: if the full model with graph features fits better, that suggests these features help predict bugs. For example, if adding “number of merges” lowers AIC significantly, it indicates merges carry new information beyond just total commits.
+
+5. **Validation:** We test our models in different ways. We fit models for each repository separately and also a pooled model with a repository indicator. We check predictive power on new data by training on older quarters and testing on later quarters (or even on a held-out repository, if we have enough data). This cross-check ensures we’re measuring prediction accuracy on unseen data, not just fitting quirks. We focus on predicting **bug-intro commit counts**, not claiming any feature causes bugs.
+
+6. **Sensitivity analysis:** We check how results change with different assumptions. For example, we might try a longer follow-up period (6 months instead of 3) or vary the criteria for what counts as a bug-fixing commit (SZZ parameters). We note that SZZ only catches some bugs (those tied to issue-tracking), so our “bug counts” are partial. We make no causal claims—only that we *observe associations* (e.g. “more merging is associated with more later bugs”), and we report any caveats we find.
+   
 
 # Limitations and next steps
 
