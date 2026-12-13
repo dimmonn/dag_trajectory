@@ -1,15 +1,23 @@
--- First result: run provenance and sample coverage.
-SELECT r.project_ref, r.repository, r.head_sha, r.start_at, r.end_at,
-       r.observed_through, r.followup_days, r.available_merges, r.sample_limit,
-       r.szz_rows, count(f.merge_sha) AS sampled_merges,
-       count(*) FILTER (WHERE f.status='eligible') AS eligible_merges,
-       count(c.merge_sha) AS measured_merges,
-       count(*) FILTER (WHERE f.status='eligible' AND f.candidate_bic_commits>0) AS positive_merges,
-       (g.graph_json::jsonb->>'headSha' IS NOT DISTINCT FROM r.head_sha) AS current_head_matches
-FROM merge_pilot_runs r LEFT JOIN merge_pilot_features f USING (project_ref)
-LEFT JOIN merge_pilot_code_changes c USING (project_ref,merge_sha)
+-- First result: all root projects, including missing SZZ coverage.
+SELECT s.project_ref,s.repository,s.status,s.szz_rows,s.unresolved_szz_rows,
+       r.start_at,r.end_at,r.observed_through,r.followup_days,r.available_merges,r.sample_limit,
+       coalesce(a.sampled_merges,0) AS sampled_merges,
+       coalesce(a.eligible_merges,0) AS eligible_merges,
+       coalesce(a.measured_merges,0) AS measured_merges,
+       CASE WHEN s.status='ready' THEN coalesce(a.positive_merges,0) END AS positive_merges,
+       (g.graph_json::jsonb->>'headSha' IS NOT DISTINCT FROM s.head_sha) AS current_head_matches
+FROM merge_pilot_project_status s
+LEFT JOIN merge_pilot_runs r USING (project_ref)
 LEFT JOIN project_graphs g USING (project_ref)
-GROUP BY r.project_ref,g.graph_json ORDER BY r.project_ref;
+LEFT JOIN LATERAL (
+    SELECT count(f.merge_sha) AS sampled_merges,
+           count(*) FILTER (WHERE f.status='eligible') AS eligible_merges,
+           count(c.merge_sha) AS measured_merges,
+           count(*) FILTER (WHERE f.status='eligible' AND f.candidate_bic_commits>0) AS positive_merges
+    FROM merge_pilot_features f LEFT JOIN merge_pilot_code_changes c USING (project_ref,merge_sha)
+    WHERE f.project_ref=s.project_ref
+) a ON true
+ORDER BY s.repository,s.project_ref;
 
 -- Second result: exclusion counts.
 SELECT project_ref,status,count(*) AS merges
