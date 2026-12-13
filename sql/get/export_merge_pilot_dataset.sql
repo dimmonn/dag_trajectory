@@ -13,6 +13,10 @@ SELECT r.project_ref,r.repository,r.head_sha,r.captured_at,
 FROM merge_pilot_runs r JOIN merge_pilot_features f USING (project_ref)
 JOIN merge_pilot_code_changes c USING (project_ref,merge_sha)
 JOIN project_graphs g USING (project_ref)
-WHERE f.status='eligible' AND g.source_project_ref IS NULL
+JOIN merge_pilot_project_status s USING (project_ref)
+WHERE s.status='ready' AND f.status='eligible' AND g.source_project_ref IS NULL
   AND g.graph_json::jsonb->>'headSha'=r.head_sha
+  AND NOT EXISTS (SELECT 1 FROM merge_pilot_features missing
+      LEFT JOIN merge_pilot_code_changes measured USING (project_ref,merge_sha)
+      WHERE missing.project_ref=r.project_ref AND missing.status='eligible' AND measured.merge_sha IS NULL)
 ORDER BY r.project_ref,f.merge_time,f.merge_sha;
